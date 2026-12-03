@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Fake `ardia` for tests: answers `ardia call METHOD --params JSON --json`
+# from files in $STUB_DIR and logs every call to $STUB_DIR/calls.
+set -euo pipefail
+[[ "$1" == call ]] || { echo "stub: only 'call'" >&2; exit 2; }
+method=$2 params=$4
+if [[ -e "$STUB_DIR/down" ]]; then
+  echo "ardia: Ardia isn't running" >&2
+  exit 1
+fi
+echo "$method $(jq -cS . <<<"$params")" >>"$STUB_DIR/calls"
+profiles="$STUB_DIR/profiles.json"
+case $method in
+  profiles.list) cat "$profiles" ;;
+  profiles.create)
+    row=$(jq -c '{id: ("p-" + .name), name, color: (.color // "neutral"), icon: (.icon // null),
+      theme: null, default: false, sharesDataWith: [], shareTopApps: false, syncTabs: false,
+      pinnedCollapsed: false}' <<<"$params")
+    jq --argjson r "$row" '. + [$r]' "$profiles" >"$profiles.tmp" && mv "$profiles.tmp" "$profiles"
+    echo "$row" ;;
+  profiles.update | profiles.setLook | profiles.setDefault | profiles.reorder)
+    jq --argjson p "$params" --arg m "$method" '
+      if $m == "profiles.reorder" then [$p.profiles[] as $id | .[] | select(.id == $id)]
+      elif $m == "profiles.setDefault" then map(.default = (.id == $p.profile))
+      else map(if .id == $p.profile then . + ($p | del(.profile)) else . end) end' \
+      "$profiles" >"$profiles.tmp" && mv "$profiles.tmp" "$profiles"
+    echo '{}' ;;
+  extensions.install)
+    key=$(jq -r '.profile + "/" + .webStore' <<<"$params")
+    if grep -qxF "$key" "$STUB_DIR/installed" 2>/dev/null; then
+      echo '{"waiting": false, "installed": true, "extensions": []}'
+    else
+      jq -c '{waiting: true, id: .webStore}' <<<"$params"
+    fi ;;
+  *) echo '{}' ;;
+esac
